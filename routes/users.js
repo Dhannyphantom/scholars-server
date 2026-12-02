@@ -79,7 +79,7 @@ const { Quiz } = require("../models/Quiz");
 // Shape: { [email]: { otp: string, expiresAt: number, attempts: number } }
 const otpStore = new Map();
 
-const OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_EXPIRY_MS = 60 * 60 * 1000; // 60 minutes
 const MAX_ATTEMPTS = 5;
 // const GURU_SCHOOL_ID = "699f5bc18a97f685879ab32a";
 const GURU_SCHOOL_ID = "6a078a1db815f789b602f3cd"; // <- PRODUCTION GURU SCHOOL
@@ -150,7 +150,7 @@ router.post("/password/reset", async (req, res) => {
         const html = await renderEmailTemplate("password_reset", {
           userName: user.firstName || user.username || "Student",
           otp,
-          expiryMinutes: 10,
+          expiryMinutes: 60,
           appName: "Guru EduTech", // ← change to your app name
           supportEmail: process.env.MAIL_FROM, // ← change
           year: new Date().getFullYear(),
@@ -296,7 +296,7 @@ router.post("/password/reset", async (req, res) => {
 // Shape: { [email]: { otp: string, expiresAt: number, attempts: number, userId: string } }
 const emailOtpStore = new Map();
 
-const EMAIL_OTP_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+const EMAIL_OTP_EXPIRY_MS = 60 * 60 * 1000; // 60 minutes
 const EMAIL_OTP_MAX_ATTEMPTS = 5;
 const EMAIL_OTP_RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
 
@@ -366,7 +366,7 @@ router.post("/email/send-otp", auth, async (req, res) => {
     const html = await renderEmailTemplate("email_verification", {
       userName: user?.firstName || user?.username || "User",
       otp,
-      expiryMinutes: 10,
+      expiryMinutes: 60,
       appName: "Guru EduTech",
       supportEmail: process.env.MAIL_FROM,
       year: new Date().getFullYear(),
