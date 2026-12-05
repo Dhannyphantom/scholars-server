@@ -330,7 +330,7 @@ router.post("/me/password", async (req, res) => {
 
 router.delete("/me/avatar", async (req, res) => {
   try {
-    const { deleteFile } = require("../middlewares/uploadToS3");
+    const { deleteFile } = require("../middlewares/mediaStorage");
     const img = req.me.avatar?.image;
     if (img?.uri) await deleteFile(img.uri).catch(() => {});
     if (img?.thumb) await deleteFile(img.thumb).catch(() => {});

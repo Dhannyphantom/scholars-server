@@ -1,7 +1,5 @@
 const express = require("express");
 // const nodemailer = require("nodemailer");
-const mediaUploader = require("../middlewares/mediaUploader");
-const multer = require("multer");
 // const path = require("path");
 const mongoose = require("mongoose");
 
@@ -25,18 +23,6 @@ const WalletTransaction = require("../models/WalletTransaction");
 // const walletService = require("../controllers/walletService");
 const expoNotifications = require("../controllers/expoNotifications");
 const { School } = require("../models/School");
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const uploadPath = "uploads/assets";
-    createDir(uploadPath);
-    return cb(null, uploadPath);
-  },
-  filename: (req, file, cb) => {
-    return cb(null, `${file.originalname}`);
-  },
-});
-const uploader = multer({ storage, limits: { fieldSize: 5 * 1024 * 1024 } }); // 5MB
 
 const router = express.Router();
 
@@ -68,9 +54,11 @@ const ejs = require("ejs");
 // const transporter = require("../controllers/mailer"); // your configured nodemailer transporter
 const {
   uploadSingle,
+  acceptBase64Image,
   processAndUpload,
-  deleteFile,
-} = require("../middlewares/uploadToS3");
+  removeReplacedMedia,
+  discardUploads,
+} = require("../middlewares/mediaStorage");
 const { sendMail } = require("../controllers/mailer");
 const { Quiz } = require("../models/Quiz");
 // ─────────────────────────────────────────────────────────────────────────────
@@ -736,12 +724,9 @@ router.post("/account/delete", auth, async (req, res) => {
     },
   );
 
-  if (user.avatar?.image?.key) {
-    try {
-      await deleteFile(user.avatar.image.key);
-    } catch (_) {
-      // Non-blocking: still delete the account if media cleanup fails.
-    }
+  if (user.avatar?.image) {
+    // Best-effort and non-blocking: still delete the account if media cleanup fails.
+    await removeReplacedMedia(user.avatar.image, null).catch(() => {});
   }
 
   await User.deleteOne({ _id: userId });
@@ -2169,38 +2154,55 @@ router.put("/professional", auth, async (req, res) => {
 
 router.post(
   "/updateAvatar",
-  [auth, uploadSingle, processAndUpload("avatars")],
+  [auth, uploadSingle, acceptBase64Image, processAndUpload("avatars")],
   async (req, res) => {
+    console.log("[updateAvatar] request from", req.user.userId);
+    // Objects created by THIS request (empty when the same image was already stored).
+    const createdKeys = req.uploadedKeys || [];
     try {
-      const user = await User.findById(req.user.userId);
-
       const imageData = req.body.file;
 
-      if (!imageData) return res.status(400).json("Media data not found!");
-
-      /* ================= DELETE OLD AVATAR ================= */
-
-      if (user?.avatar?.image) {
-        const oldImage = user.avatar.image;
-
-        if (oldImage.uri) await deleteFile(oldImage.uri);
-        if (oldImage.thumb) await deleteFile(oldImage.thumb);
+      if (!imageData || typeof imageData !== "object") {
+        return res.status(400).json({
+          status: "failed",
+          message: "No image was received. Please pick an image and try again.",
+        });
       }
 
+      const user = await User.findById(req.user.userId).select("avatar");
+      if (!user) {
+        await discardUploads(createdKeys);
+        return res
+          .status(404)
+          .json({ status: "failed", message: "User not found" });
+      }
+
+      const previous = user.avatar?.image
+        ? { uri: user.avatar.image.uri, thumb: user.avatar.image.thumb }
+        : null;
+
       /* ================= SAVE NEW AVATAR ================= */
+      // $set only touches the avatar. Using user.save() would re-validate the
+      // WHOLE account and fail for older accounts with incomplete/legacy fields.
+      const lastUpdate = new Date();
+      await User.updateOne(
+        { _id: req.user.userId },
+        { $set: { "avatar.image": imageData, "avatar.lastUpdate": lastUpdate } },
+      );
 
-      user.avatar.image = imageData;
-      user.avatar.lastUpdate = new Date();
+      res.json({ avatar: { image: imageData, lastUpdate } });
 
-      await user.save();
-
-      res.json({ avatar: user.avatar });
+      /* ============ CLEAN UP THE REPLACED AVATAR (after responding) ============ */
+      removeReplacedMedia(previous, imageData).catch(() => {});
     } catch (err) {
-      res.status(500).json({
-        status: "failed",
-        message: "Avatar update failed!",
-        error: err.message,
-      });
+      console.error("[updateAvatar]", err);
+      await discardUploads(createdKeys);
+      if (!res.headersSent) {
+        res.status(500).json({
+          status: "failed",
+          message: "We couldn't update your photo. Please try again.",
+        });
+      }
     }
   },
 );

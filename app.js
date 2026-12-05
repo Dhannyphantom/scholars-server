@@ -6,6 +6,7 @@ const cors = require("cors");
 const path = require("path");
 
 const error = require("./middlewares/error");
+require("./controllers/r2Storage").warnIfMisconfigured();
 
 const app = express();
 const http = require("http").createServer(app);
@@ -64,7 +65,7 @@ const {
 } = require("./controllers/notificationService");
 
 app.use(express.static("public"));
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// Media is served from Cloudflare R2 (R2_PUBLIC_URL); nothing is stored on this server.
 app.use(bodyParser.json({ limit: "10mb" }));
 app.use(bodyParser.urlencoded({ extended: true }));
 

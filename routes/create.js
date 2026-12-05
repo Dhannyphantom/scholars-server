@@ -1,28 +1,27 @@
 const express = require("express");
-const fs = require("fs");
 const mongoose = require("mongoose");
 // const nodemailer = require("nodemailer");
-const mediaUploader = require("../middlewares/mediaUploader");
-const multer = require("multer");
-const { getUploadUri } = require("../controllers/helpers");
+const {
+  uploadMany,
+  processAndUploadMany,
+} = require("../middlewares/mediaStorage");
 const auth = require("../middlewares/authRoutes");
 const { Category } = require("../models/Category");
 const { Subject } = require("../models/Subject");
 const { Topic } = require("../models/Topic");
 const { Question } = require("../models/Question");
 const { User } = require("../models/User");
-const { migrateMedia } = require("../controllers/migrateToS3");
+const { migrateMedia } = require("../controllers/migrateToR2");
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    return cb(null, "./uploads/assets/");
-  },
-  filename: (req, file, cb) => {
-    return cb(null, `${file.originalname}`);
-  },
-});
-
-const uploader = multer({ storage, limits: { fieldSize: 2 * 1024 * 1024 } }); // 2MB
+// Matches an uploaded image to its item: the app sends each file under a name
+// and puts the same name in item.image.assetId. Returns a copy without the
+// helper field so it can be saved as-is.
+const pickAsset = (media, item) => {
+  const found = media.find((obj) => obj.clientName == item?.image?.assetId);
+  if (!found) return null;
+  const { clientName, ...asset } = found;
+  return asset;
+};
 
 const router = express.Router();
 
@@ -224,30 +223,16 @@ router.post("/questions_auto", auth, async (req, res) => {
 
 router.post(
   "/questions",
-  [auth, uploader.array("media_file", 100), mediaUploader],
+  [auth, uploadMany("media_file", 100), processAndUploadMany("questions")],
   async (req, res) => {
     const userId = req.user.userId;
     const reqData = req.data;
-    const media = reqData?.media
-      ? getUploadUri(req.media, reqData?.bucket)
-      : [];
-
-    // write to file
-    fs.writeFile(
-      "questions.json",
-      JSON.stringify(reqData?.data || [], null, 2),
-      (err) => {
-        if (err) {
-          console.error("Error writing file:", err);
-        }
-      },
-    );
+    const media = reqData?.media ? req.media : [];
 
     reqData?.data?.forEach(async (item) => {
-      const asset = media.find((obj) => obj.key == item?.image?.assetId);
+      const asset = pickAsset(media, item);
       let question;
       if (Boolean(asset)) {
-        delete asset.key;
         question = new Question({
           question: item.question,
           answers: item.answers
@@ -338,19 +323,18 @@ router.post("/topic", auth, async (req, res) => {
 
 router.post(
   "/subject",
-  [auth, uploader.array("media_file", 500), mediaUploader],
+  [auth, uploadMany("media_file", 500), processAndUploadMany("subjects")],
   async (req, res) => {
     const userId = req.user.userId;
     const reqData = req.data;
-    const media = getUploadUri(req.media, reqData?.bucket);
+    const media = req.media;
 
     reqData.data.forEach(async (item) => {
-      const asset = media.find((obj) => obj.key == item?.image?.assetId);
-      delete asset.key;
+      const asset = pickAsset(media, item);
 
       const subject = new Subject({
         name: item.name,
-        image: asset,
+        image: asset || undefined,
         user: userId,
       });
 
@@ -377,16 +361,15 @@ router.post(
 
 router.post(
   "/category",
-  [auth, uploader.array("media_file", 100), mediaUploader],
+  [auth, uploadMany("media_file", 100), processAndUploadMany("categories")],
   async (req, res) => {
     const userId = req.user.userId;
     const reqData = req.data;
-    const media = getUploadUri(req.media, reqData?.bucket);
+    const media = req.media;
 
     reqData.data.forEach(async (item) => {
-      const asset = media.find((obj) => obj.key == item?.image?.assetId);
+      const asset = pickAsset(media, item);
       if (Boolean(asset)) {
-        delete asset.key;
         const category = new Category({
           name: item.name,
           image: asset,

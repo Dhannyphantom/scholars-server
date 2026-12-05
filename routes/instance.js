@@ -1,7 +1,5 @@
 const express = require("express");
 // const nodemailer = require("nodemailer");
-const mediaUploader = require("../middlewares/mediaUploader");
-const multer = require("multer");
 const {
   getUploadUri,
   writeToJSONConsole,
@@ -26,21 +24,31 @@ const { School } = require("../models/School");
 const {
   processAndUpload,
   uploadSingle,
-  deleteFile,
-} = require("../middlewares/uploadToS3");
+  bodyData,
+  discardUploads,
+  removeReplacedMedia,
+} = require("../middlewares/mediaStorage");
 
 const groq = new Groq({
   apiKey: process.env.GROQ_KEY,
 });
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    return cb(null, "./uploads/assets/");
-  },
-  filename: (req, file, cb) => {
-    return cb(null, `${file.originalname}`);
-  },
-});
+// True when another subject/category still points at this image, so a shared
+// file (same image uploaded once, reused) is never deleted from under it.
+const mediaStillUsed = async (url, excludeId) => {
+  const match = {
+    _id: { $ne: excludeId },
+    $or: [{ "image.uri": url }, { "image.thumb": url }],
+  };
+  const [subject, category] = await Promise.all([
+    Subject.exists(match),
+    Category.exists(match),
+  ]);
+  return Boolean(subject || category);
+};
+
+const imageSnapshot = (doc) =>
+  doc?.image?.uri ? { uri: doc.image.uri, thumb: doc.image.thumb } : null;
 
 // ============================================================
 // PAGINATION HELPER
@@ -77,8 +85,6 @@ const REPEATED_QUESTION_POINTS = 0.2;
 const MAX_DAILY_QUESTIONS = 100;
 const MAX_QUESTIONS_PER_SUBJECT = 50;
 const MAX_DAILY_SUBJECTS = 2;
-
-const uploader = multer({ storage, limits: { fieldSize: 2 * 1024 * 1024 } }); // 2MB
 
 const router = express.Router();
 
@@ -846,31 +852,44 @@ router.get("/my_questions", auth, async (req, res) => {
 
 router.put(
   "/subject",
-  [auth, uploadSingle, processAndUpload("subjects")], // bucket from client
+  [
+    auth,
+    uploadSingle,
+    // Stored under the subject's own id, so re-uploading the same image to the
+    // same subject never creates a second file.
+    processAndUpload("subjects", { owner: (req) => bodyData(req)?._id }),
+  ],
   async (req, res) => {
+    let imageSaved = false;
     try {
-      const data = req.body.file
-        ? JSON.parse(req.body.data) // FormData path — data is a JSON string
-        : req.body;
+      const data = bodyData(req) || {};
 
       if (data?.delete) {
+        const existing = await Subject.findById(data?._id).select("image");
         await Subject.deleteOne({ _id: data?._id });
         await Category.updateMany(
           { subjects: { $in: data?._id } },
           { $pull: { subjects: data?._id } },
         );
+        removeReplacedMedia(imageSnapshot(existing), null, {
+          inUse: (url) => mediaStillUsed(url, data?._id),
+        }).catch(() => {});
       } else {
         if (req.body.file) {
-          /* ================= DELETE OLD IMAGE ================= */
           const existing = await Subject.findById(data?._id).select("image");
-          if (existing?.image?.uri) await deleteFile(existing.image.uri);
-          if (existing?.image?.thumb) await deleteFile(existing.image.thumb);
+          const previous = imageSnapshot(existing);
 
           /* ================= SAVE WITH NEW IMAGE ================= */
           await Subject.updateOne(
             { _id: data?._id },
             { $set: { name: data?.name, image: req.body.file } },
           );
+          imageSaved = true;
+
+          /* ====== CLEAN UP THE REPLACED IMAGE (never blocks the user) ====== */
+          removeReplacedMedia(previous, req.body.file, {
+            inUse: (url) => mediaStillUsed(url, data?._id),
+          }).catch(() => {});
         } else {
           await Subject.updateOne(
             { _id: data?._id },
@@ -893,6 +912,7 @@ router.put(
       res.send({ status: "success" });
     } catch (err) {
       console.log({ err });
+      if (!imageSaved) await discardUploads(req.uploadedKeys);
       res.status(500).json({
         status: "failed",
         message: "Subject update failed!",
@@ -904,25 +924,38 @@ router.put(
 
 router.put(
   "/category",
-  [auth, uploadSingle, processAndUpload("categories")],
+  [
+    auth,
+    uploadSingle,
+    processAndUpload("categories", { owner: (req) => bodyData(req)?._id }),
+  ],
   async (req, res) => {
+    let imageSaved = false;
     try {
-      const data = req.body.file ? JSON.parse(req.body.data) : req.body;
+      const data = bodyData(req) || {};
 
       if (data?.delete) {
+        const existing = await Category.findById(data?._id).select("image");
         await Category.deleteOne({ _id: data?._id });
+        removeReplacedMedia(imageSnapshot(existing), null, {
+          inUse: (url) => mediaStillUsed(url, data?._id),
+        }).catch(() => {});
       } else {
         if (req.body.file) {
-          /* ================= DELETE OLD IMAGE ================= */
           const existing = await Category.findById(data?._id).select("image");
-          if (existing?.image?.uri) await deleteFile(existing.image.uri);
-          if (existing?.image?.thumb) await deleteFile(existing.image.thumb);
+          const previous = imageSnapshot(existing);
 
           /* ================= SAVE WITH NEW IMAGE ================= */
           await Category.updateOne(
             { _id: data?._id },
             { $set: { name: data?.name, image: req.body.file } },
           );
+          imageSaved = true;
+
+          /* ====== CLEAN UP THE REPLACED IMAGE (never blocks the user) ====== */
+          removeReplacedMedia(previous, req.body.file, {
+            inUse: (url) => mediaStillUsed(url, data?._id),
+          }).catch(() => {});
         } else {
           await Category.updateOne(
             { _id: data?._id },
@@ -933,6 +966,7 @@ router.put(
 
       res.send({ status: "success" });
     } catch (err) {
+      if (!imageSaved) await discardUploads(req.uploadedKeys);
       res.status(500).json({
         status: "failed",
         message: "Category update failed!",

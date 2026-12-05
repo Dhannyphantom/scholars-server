@@ -3,14 +3,17 @@
   "version": "1.0.0",
   "main": "app.js",
   "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node app.js",
     "dev": "nodemon app.js",
     "build": "npm install"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1000.0",
     "@google/genai": "^1.38.0",
+    "aws4fetch": "^1.0.20",
     "axios": "^1.7.2",
     "bcrypt": "^5.1.1",
     "body-parser": "^1.20.2",
@@ -21,14 +24,13 @@
     "expo-server-sdk": "^3.10.0",
     "express": "^4.19.2",
     "express-async-errors": "^3.1.1",
-    "firebase": "^10.12.2",
     "flutterwave-node-v3": "^1.1.12",
     "groq-sdk": "^0.37.0",
     "joi": "^17.13.1",
     "joi-objectid": "^4.0.2",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.4.1",
-    "multer": "^1.4.5-lts.1",
+    "multer": "^2.0.2",
     "nodemailer": "^6.9.13",
     "sharp": "^0.33.4",
     "sib-api-v3-sdk": "^8.5.0",

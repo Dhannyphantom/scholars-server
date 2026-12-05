@@ -1,15 +1,10 @@
-// Images uploaded from the Notify page. They live in S3 for a limited time and are
-// removed automatically (S3 object + DB record) once their lifespan is over.
-const { S3Client, PutObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
+// Images uploaded from the Notify page. They live in Cloudflare R2 for a limited time and are
+// removed automatically (R2 object + DB record) once their lifespan is over.
+// Each upload gets its own unique key on purpose: every record has its own expiry,
+// so two records must never share one object.
 const crypto = require("crypto");
+const r2 = require("./r2Storage");
 const { NotifyUpload } = require("../models/AdminMisc");
-
-let s3;
-const client = () => (s3 ||= new S3Client({
-  region: process.env.AWS_REGION,
-  credentials: { accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY },
-}));
-const cdn = () => String(process.env.CLOUDFRONT_URL || "").replace(/\/$/, "");
 const DAY = 864e5;
 const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
 
@@ -24,10 +19,15 @@ async function saveUpload({ buffer, mime, days, by }) {
     } catch { body = buffer; }
   }
   const key = `notify/${Date.now()}-${crypto.randomBytes(5).toString("hex")}.${ext}`;
-  await client().send(new PutObjectCommand({ Bucket: process.env.AWS_BUCKET_NAME, Key: key, Body: body, ContentType: mime, CacheControl: "public, max-age=86400" }));
+  if (!r2.isConfigured()) throw new Error("Image storage is not configured");
+  await r2.putObject({ key, body, contentType: mime, cacheControl: "public, max-age=86400" });
   const lifespan = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
-  const doc = await NotifyUpload.create({ key, url: `${cdn()}/${key}`, expiresAt: new Date(Date.now() + lifespan * DAY), by });
-  return doc;
+  try {
+    return await NotifyUpload.create({ key, url: r2.publicUrl(key), expiresAt: new Date(Date.now() + lifespan * DAY), by });
+  } catch (e) {
+    await r2.deleteObject(key).catch(() => {}); // don't leave an untracked file behind
+    throw e;
+  }
 }
 
 /** Keep images alive until (at least) a week after a notification is due to go out. */
@@ -42,7 +42,7 @@ async function cleanupExpiredUploads() {
   const due = await NotifyUpload.find({ expiresAt: { $lte: new Date() } }).limit(100).lean();
   for (const u of due) {
     try {
-      await client().send(new DeleteObjectCommand({ Bucket: process.env.AWS_BUCKET_NAME, Key: u.key }));
+      await r2.deleteObject(u.key);
       await NotifyUpload.deleteOne({ _id: u._id });
     } catch (e) { console.error("[notify cleanup]", u.key, e.message); }
   }

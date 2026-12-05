@@ -26,60 +26,17 @@ const fullUserSelector = "-password -__v";
 const A_DAY = 1000 * 60 * 60 * 24; // A DAY
 const A_WEEK = 1000 * 60 * 60 * 24 * 7; // A WEEK
 
-const getUploadUri = (images, bucketName) => {
-  let imgUri, thumbUri;
-
-  if (Array.isArray(images)) {
-    //   an array of images
-    if (_NET === "offline") {
-      const imgUris = images.map((obj) => {
-        return {
-          ...obj,
-          uri: `${
-            ADDRESS + ":" + PORT + "/uploads/" + bucketName + "/" + obj.uri
-          }`,
-          key: obj.uri,
-          assetId: obj.assetId ?? obj.uri,
-          type: obj.type ?? "image/jpg",
-          thumb: `${
-            ADDRESS +
-            ":" +
-            PORT +
-            "/uploads/thumbs" +
-            "/" +
-            (obj.thumb ? obj.thumb : obj.uri)
-          }`,
-        };
-      });
-
-      return imgUris;
-    } else if (_NET === "online") {
-      return images;
-    }
-  } else {
-    // Single upload
-    if (_NET === "offline") {
-      let thumber;
-
-      thumber = images?.thumb ?? images.uri;
-
-      imgUri = `${
-        ADDRESS + ":" + PORT + "/uploads/" + bucketName + "/" + images.uri
-      }`;
-      thumbUri = `${ADDRESS + ":" + PORT + "/uploads/thumbs" + "/" + thumber}`;
-    } else {
-      imgUri = images.uri;
-      thumbUri = images.thumb;
-    }
-
-    return {
-      uri: imgUri,
-      type: images.type,
-      thumb: thumbUri,
-      width: images.width,
-      height: images.height,
-    };
-  }
+// Media lives on Cloudflare R2 and the upload middleware already returns final
+// public URLs, so there is nothing left to rewrite. Kept for older call sites.
+const getUploadUri = (images) => {
+  if (!images || Array.isArray(images)) return images;
+  return {
+    uri: images.uri,
+    type: images.type,
+    thumb: images.thumb,
+    width: images.width,
+    height: images.height,
+  };
 };
 
 const capFirstLetter = (str) => {
